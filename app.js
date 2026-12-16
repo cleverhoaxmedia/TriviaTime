@@ -233,6 +233,20 @@ function renderAnswers() {
 }
 
 // ===== end of the night: top 3 + you, thanks, survey =====
+let fighterShown = "";                         // "team|state" on screen now — a change to "lose" flips the card
+function showFighter(team, state) {
+  const box = $("eFighter"), img = $("eCard");
+  if (!team) { box.classList.add("gone"); fighterShown = ""; return; }
+  const key = team + "|" + state; if (key === fighterShown) return;
+  const prev = fighterShown; fighterShown = key;
+  box.classList.remove("gone");
+  $("eFLbl").textContent = state === "win" ? "Your Champion:" : "Your Fighter:";
+  const src = "cards/" + encodeURIComponent(team) + (state === "lose" ? "_Lose" : "") + ".svg";
+  if (prev && prev.startsWith(team + "|") && state === "lose") {          // knocked out: flip over to the Lose card
+    img.classList.remove("flip"); void img.offsetWidth; img.classList.add("flip");
+    setTimeout(() => { img.src = src; }, 250);
+  } else img.src = src;
+}
 function renderEnd() {
   show("end"); setCat(null);
   const rows = game?.leaderboard || [];
@@ -241,7 +255,16 @@ function renderEnd() {
   const meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
   const medal = $("eMedal"), banner = $("eBanner");
   banner.className = "banner";
-  if (game?.phase === "closed" || !rows.length) { medal.classList.add("gone"); banner.textContent = "That's a wrap!"; }
+  const tb = game?.tb, mine = tb && me ? (tb.fighters || []).find(f => f && f.name === me.name) : null;
+  // Final tiebreaker: your card from the moment you pick it ("Your Fighter:"), flipped to its Lose card if you're out
+  const cardState = mine && mine.team ? (tb.winner === me.name ? "win" : mine.out || (tb.winner && tb.winner !== me.name) ? "lose" : "fighter") : "";
+  showFighter(mine && mine.team, cardState);
+  if (cardState) medal.classList.add("gone");
+  if (cardState === "win") { banner.textContent = "YOU WIN!"; banner.classList.add("win", "ping"); }
+  else if (cardState === "lose") { banner.textContent = "Better Luck Next Time!"; banner.classList.add("lose", "ping"); }
+  else if (cardState === "fighter") { banner.textContent = "Watch the big screen!"; banner.classList.add("tie"); }
+  else if (tb && tb.winner) { medal.classList.add("gone"); banner.textContent = `${tb.winner} wins the tiebreaker!`; banner.classList.add("win"); }
+  else if (game?.phase === "closed" || !rows.length) { medal.classList.add("gone"); banner.textContent = "That's a wrap!"; }
   else if (game.tie && myPlace === 1) { medal.textContent = "🤝"; medal.classList.remove("gone"); banner.textContent = "Tied for 1st! Watch the big screen for the tiebreaker!"; banner.classList.add("tie"); }
   else if (myPlace >= 1 && myPlace <= 3 && myPts > 0) {
     medal.textContent = ["🥇", "🥈", "🥉"][myPlace - 1]; medal.classList.remove("gone");

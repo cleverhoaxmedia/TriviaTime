@@ -122,7 +122,15 @@
   .board .row.me{border-color:var(--cat);box-shadow:0 0 0 3px color-mix(in srgb,var(--cat) 45%,transparent)}
   .board .gap{color:var(--muted);font-size:22px;line-height:.6}
   .banner{font-family:var(--display);font-weight:700;font-size:clamp(30px,9vw,46px);line-height:1.05}
-  .banner.win{color:var(--gold)} .banner.tie{color:var(--bad)}
+  .banner.win{color:var(--gold)} .banner.tie{color:var(--bad)} .banner.lose{color:#c9cde0}
+  .banner.ping{animation:ping .6s cubic-bezier(.34,1.5,.64,1) both}
+  @keyframes ping{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+  /* Your Fighter (final tiebreaker, 2026-12-16): the card you picked; flips to its Lose card if you're knocked out */
+  .fighter{display:flex;flex-direction:column;align-items:center;gap:6px}
+  .fighter .f-lbl{font-family:var(--display);font-weight:700;font-size:clamp(18px,5.5vw,26px);letter-spacing:.06em;text-transform:uppercase;color:#c9cde0}
+  .fighter img{height:min(38vh,330px);width:auto;filter:drop-shadow(0 8px 18px rgba(0,0,0,.55));animation:medalpop .7s cubic-bezier(.2,1.7,.4,1) both}
+  .fighter img.flip{animation:cardflip .5s ease-in-out both}
+  @keyframes cardflip{0%{transform:scaleX(1)}50%{transform:scaleX(0)}100%{transform:scaleX(1)}}
   .medal{font-size:clamp(80px,26vw,130px);line-height:1;animation:medalpop .7s cubic-bezier(.2,1.7,.4,1) both}
   @keyframes medalpop{0%{transform:scale(.2) rotate(-20deg);opacity:0}60%{transform:scale(1.15) rotate(6deg)}100%{transform:none}}
   .thanks{font-family:var(--display);font-weight:700;font-size:clamp(24px,7vw,32px);color:#fff;margin-top:4px}
@@ -180,6 +188,7 @@
 
     <!-- End of the night: top 3 + you, thanks, survey -->
     <section class="view" id="end">
+      <div class="fighter gone" id="eFighter"><div class="f-lbl" id="eFLbl">Your Fighter:</div><img id="eCard" alt=""></div>
       <div class="medal gone" id="eMedal"></div>
       <div class="banner" id="eBanner">Final Scores</div>
       <div class="board" id="eBoard"></div>
