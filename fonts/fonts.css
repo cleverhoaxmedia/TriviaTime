@@ -1,0 +1,5 @@
+/* The game's fonts (SIL Open Font License), latin only — copied from Engine/fonts so this folder stands alone. */
+@font-face{font-family:'Chakra Petch';font-style:normal;font-weight:600;font-display:swap;src:url(ChakraPetch-600-latin.woff2) format('woff2')}
+@font-face{font-family:'Chakra Petch';font-style:normal;font-weight:700;font-display:swap;src:url(ChakraPetch-700-latin.woff2) format('woff2')}
+@font-face{font-family:'Barlow Semi Condensed';font-style:normal;font-weight:600;font-display:swap;src:url(BarlowSemiCondensed-600-latin.woff2) format('woff2')}
+@font-face{font-family:'Barlow Semi Condensed';font-style:normal;font-weight:700;font-display:swap;src:url(BarlowSemiCondensed-700-latin.woff2) format('woff2')}

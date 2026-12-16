@@ -1,337 +1,273 @@
-// ===== app.js — the phone front end =====
+// ===== Phone/app.js — Trivia Engine phone app (2026-12-15, Phone Plan Phase 2) =====
 //
-// Dumb terminal by design. The display owns the game; this app only mirrors
-// games/{GAME_ID} and writes one vote doc per question. It never learns the answer
-// text, and never learns correctIndex until the display publishes it at the reveal.
+// A dumb terminal: the game on the big screen (Engine/live.js) owns everything. This page mirrors games/{GAME_ID},
+// creates the player's own doc on join, and writes one vote per question. Scoring, places and ties all come from
+// the display. Started from LPS Minicon's Players/app.js.
+//
+// What the phone shows, by the game's phase:
+//   lobby · hub      → "You're in!" / "Picking a genre…"           upcoming → Round N + the genre, in its colour
+//   question         → "Eyes up!" (read it on the big screen)      answers  → A–D in the big screen's order; tap to lock
+//   reveal           → ✓ / ✗ (+1)                                   results  → this round "6 / 8", points, place
+//   end              → top 3 + you, "Thanks for playing!", survey button      (stays up until the next night)
+//
+// Testing several phones in one browser: add ?test to the URL — each tab is then its own anonymous player (kept
+// through a reload of that tab, like a real phone).
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, signInAnonymously, onAuthStateChanged }
+import { initializeAuth, browserSessionPersistence, browserLocalPersistence, signInAnonymously, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, serverTimestamp }
+import { getFirestore, doc, collection, getDoc, getDocs, setDoc, onSnapshot, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { firebaseConfig, GAME_ID } from "./firebase-config.js";
+import { firebaseConfig, GAME_ID } from "./config.js";
 
+const TEST = new URLSearchParams(location.search).has("test");
 const app  = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+const auth = TEST ? initializeAuth(app, { persistence: browserSessionPersistence }) : initializeAuth(app, { persistence: browserLocalPersistence });
 const db   = getFirestore(app);
-
-const gameRef = doc(db, "games", GAME_ID);
+const gameRef   = doc(db, "games", GAME_ID);
+const playerRef = uid => doc(db, "games", GAME_ID, "players", uid);
+const store = TEST ? sessionStorage : localStorage;
 
 const $ = id => document.getElementById(id);
-const views  = { join: $("join"), play: $("play"), end: $("end") };
+const views = { join: $("join"), play: $("play"), end: $("end") };
 const nameEl = $("name"), joinBtn = $("joinBtn"), joinHint = $("joinHint");
-const whoEl  = $("who"), qNumEl = $("qNum"), scoreEl = $("score");
-const statusEl = $("status"), boardEl = $("board"), boardTitleEl = $("boardTitle"), myPlaceEl = $("myPlace");
-const answersEl = $("answers"), eyesupEl = $("eyesup"), eyesTitleEl = $("eyesTitle"), eyesSubEl = $("eyesSub");
-const winBannerEl = $("winBanner"), winMedalEl = $("winMedal"), winTitleEl = $("winTitle"), winSubEl = $("winSub");
-const toastEl = $("toast");
-const buttons = [...answersEl.querySelectorAll(".ans")];
+const answersEl = $("answers"), buttons = [...answersEl.querySelectorAll(".ans")];
+const statusEl = $("status"), msgEl = $("msg");
 
-let uid = null;
-let name = localStorage.getItem("trivia.name") || "";
-let game = null;
-let myChoice = null;     // my vote for the round now on screen
-let lastQ = null;        // question we last reset the board for
-let sawOpen = false;     // did voting actually open on this question? (tells "locked in" from "get ready")
-let seenPlaying = false; // have we seen a live game since joining? (tells a reset from the pre-game wait)
-let sitOutMsg = "";      // the "no answer" line chosen for the current question
-let sending = false;
+let uid = null, me = null, joined = false, game = null, sending = false;
+let unsubMe = null, endHold = false;   // endHold: our player was wiped while the final screen was up — keep showing it
+let myChoice = null, lastQ = null, sawOpen = false, scored = new Set();
+let lastScore = null;
 
-// gentle things to say to someone who didn't answer in time
-const SIT_OUT = ["You'll get the next one!", "Take a breather!", "Namaste 🧘", "Siesta 💤",
-                 "No worries — next time!", "Just vibing this round 😎", "Recharging… ⚡"];
+const SIT_OUT = ["You'll get the next one!", "Take a breather!", "Just vibing this round 😎", "Recharging… ⚡", "No worries, next one!"];
 const rand = a => a[Math.floor(Math.random() * a.length)];
+let sitOutMsg = rand(SIT_OUT);
+const ord = n => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th");
+const placeText = (place, tied) => (tied ? "T-" : "") + ord(place);
+const ptsText = n => n === 1 ? "1 point" : (n || 0) + " points";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-// Grow each answer's text to fill its box (minus a margin). Answers range from "1992"
-// to a full sentence, so a fixed size can't be both big and safe — we fit per box.
+// ===== round tally (kept across a reload): { round, right: { qIndex: true|false } } =====
+function tally() { try { return JSON.parse(store.getItem("te.tally") || "null") || { round: 0, right: {} }; } catch { return { round: 0, right: {} }; } }
+function setTally(t) { store.setItem("te.tally", JSON.stringify(t)); }
+function roundRight(r) { const t = tally(); return t.round === r ? Object.values(t.right).filter(Boolean).length : 0; }
+
+// ===== text fitting: grow each answer to fill its box =====
 function fitText(btn) {
-  const box = btn.querySelector(".atext");
-  const fit = box.querySelector(".fit");
+  const box = btn.querySelector(".atext"), fit = box.querySelector(".fit");
   if (!fit.textContent) return;
-  const bw = box.clientWidth, bh = box.clientHeight;
-  if (!bw || !bh) return;
+  const bw = box.clientWidth, bh = box.clientHeight; if (!bw || !bh) return;
   const over = () => fit.scrollWidth > bw + 0.5 || fit.scrollHeight > bh + 0.5;
-  let lo = 10, hi = 60;             // let short answers get big and chunky in the tall box;
-                                    // low floor lets a long unbreakable word shrink to fit width
-  box.style.fontSize = hi + "px";
-  if (over()) {
-    while (hi - lo > 0.5) {
-      const mid = (lo + hi) / 2;
-      box.style.fontSize = mid + "px";
-      if (over()) hi = mid; else lo = mid;
-    }
-    box.style.fontSize = lo + "px";
-  }
+  let lo = 12, hi = 60; box.style.fontSize = hi + "px";
+  if (over()) { while (hi - lo > 0.5) { const mid = (lo + hi) / 2; box.style.fontSize = mid + "px"; if (over()) hi = mid; else lo = mid; } box.style.fontSize = lo + "px"; }
 }
-function fitAll() { buttons.forEach(fitText); }
-// refit if the phone rotates or the viewport changes
-let fitRAF = null;
-addEventListener("resize", () => { cancelAnimationFrame(fitRAF); fitRAF = requestAnimationFrame(fitAll); });
+const fitAll = () => buttons.forEach(fitText);
+let fitRAF = 0; addEventListener("resize", () => { cancelAnimationFrame(fitRAF); fitRAF = requestAnimationFrame(fitAll); });
 
 // ===== chrome =====
-function show(view) {
-  Object.entries(views).forEach(([k, el]) => el.classList.toggle("on", k === view));
+function show(v) { Object.entries(views).forEach(([k, el]) => el.classList.toggle("on", k === v)); }
+let toastT = 0;
+function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2800); }
+function setStatus(text, tone) { statusEl.textContent = text; statusEl.className = "status" + (tone ? " " + tone : ""); }
+function setCat(color) { document.documentElement.style.setProperty("--cat", color || "#6c7bff"); }
+function message(icon, title, line, catTitle) {
+  answersEl.classList.add("gone"); statusEl.classList.add("gone"); msgEl.classList.remove("gone");
+  $("mIcon").textContent = icon; $("mIcon").classList.toggle("gone", !icon);
+  $("mTitle").innerHTML = title; $("mTitle").classList.toggle("cat", !!catTitle);
+  $("mLine").innerHTML = line || "";
 }
-let toastTimer = null;
-function toast(msg) {
-  toastEl.textContent = msg;
-  toastEl.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
-}
-function setStatus(text, tone) {
-  statusEl.textContent = text;
-  statusEl.className = "status" + (tone ? " " + tone : "");
-}
-
-// Phones lock themselves after ~30s and players miss the next question.
-async function keepAwake() {
-  try { await navigator.wakeLock?.request("screen"); } catch { /* unsupported or denied */ }
-}
+async function keepAwake() { try { await navigator.wakeLock?.request("screen"); } catch {} }   // phones lock after ~30 s otherwise
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && joined) keepAwake(); });
+const setOffline = off => $("offline").classList.toggle("gone", !off);
+addEventListener("offline", () => setOffline(true)); addEventListener("online", () => setOffline(false));
 
 // ===== join =====
-nameEl.value = name;
-nameEl.addEventListener("input", () => {
-  joinBtn.disabled = !uid || !nameEl.value.trim();
-});
-
+nameEl.value = store.getItem("te.name") || "";
+const canJoin = () => { joinBtn.disabled = !uid || !nameEl.value.trim(); };
+nameEl.addEventListener("input", canJoin);
+nameEl.addEventListener("keydown", e => { if (e.key === "Enter" && !joinBtn.disabled) joinBtn.click(); });
 joinBtn.addEventListener("click", async () => {
-  const chosen = nameEl.value.trim().slice(0, 20);
+  const chosen = nameEl.value.trim().replace(/\s+/g, " ").slice(0, 16);
   if (!chosen || !uid) return;
-  joinBtn.disabled = true;
-  joinBtn.textContent = "Joining…";
+  joinBtn.disabled = true; joinBtn.textContent = "Joining…";
   try {
-    // Rules let a player create their doc with score 0, or rename later — but never
-    // touch their own score. So an existing player renames instead of re-creating.
-    const ref  = doc(db, "games", GAME_ID, "players", uid);
-    const snap = await getDoc(ref);
-    if (snap.exists()) await updateDoc(ref, { name: chosen });
-    else await setDoc(ref, { name: chosen, score: 0, joinedAt: serverTimestamp() });
-
-    name = chosen;
-    localStorage.setItem("trivia.name", name);
-    whoEl.textContent = name;
-    onSnapshot(ref, s => { scoreEl.textContent = s.data()?.score ?? 0; });
-    show("play");
-    // make the name land with a little bounce — kids love seeing it appear
-    whoEl.classList.remove("pop"); void whoEl.offsetWidth; whoEl.classList.add("pop");
-    render();
-    keepAwake();
+    const others = await getDocs(collection(db, "games", GAME_ID, "players"));   // one name per player, so the board is clear
+    if (others.docs.some(d => d.id !== uid && String(d.data().name || "").toLowerCase() === chosen.toLowerCase())) {
+      toast("Someone's already using that name. Try another!"); joinBtn.textContent = "Join"; canJoin(); return;
+    }
+    await setDoc(playerRef(uid), { name: chosen, score: 0, joinedAt: serverTimestamp() });
+    store.setItem("te.name", chosen);
+    enterGame();
   } catch (err) {
-    console.error(err);
-    joinBtn.disabled = false;
-    joinBtn.textContent = "Join";
-    toast("Couldn't join — check your connection.");
+    console.error(err); joinBtn.textContent = "Join"; canJoin(); toast("Couldn't join. Check your connection.");
   }
 });
+function enterGame() {
+  joined = true; keepAwake(); watchMe(); render();
+  $("who").classList.remove("pop"); void $("who").offsetWidth; $("who").classList.add("pop");
+}
+function leaveGame(hint) {
+  joined = false; me = null; lastScore = null; if (unsubMe) { unsubMe(); unsubMe = null; }
+  setTally({ round: 0, right: {} }); store.removeItem("te.vote");
+  joinBtn.textContent = "Join"; canJoin(); if (hint) joinHint.textContent = hint;
+  setCat(null); show("join");
+}
+
+// My own player doc: points, place. If it disappears the night was reset → join again (unless the end screen is up).
+function watchMe() {
+  if (unsubMe) unsubMe();
+  unsubMe = onSnapshot(playerRef(uid), snap => {
+    if (!snap.exists()) {
+      if (!joined) return;
+      if (views.end.classList.contains("on")) { joined = false; endHold = true; if (unsubMe) { unsubMe(); unsubMe = null; } return; }   // keep the final screen up
+      leaveGame("A new game night has started. Join again!");
+      return;
+    }
+    me = snap.data();
+    $("who").textContent = me.name;
+    const pts = me.score || 0, chip = $("pts");
+    chip.textContent = pts === 1 ? "1 pt" : pts + " pts";
+    if (lastScore !== null && pts > lastScore) { chip.classList.remove("bump"); void chip.offsetWidth; chip.classList.add("bump"); }
+    lastScore = pts;
+    const pl = $("place");
+    pl.classList.toggle("gone", !me.place || !pts);
+    if (me.place) pl.textContent = placeText(me.place, me.tied);
+    if (views.end.classList.contains("on")) renderEnd();
+  }, err => console.warn(err));
+}
 
 // ===== voting =====
-buttons.forEach(btn => btn.addEventListener("click", () => vote(Number(btn.dataset.choice))));
-
+buttons.forEach(b => b.addEventListener("click", () => vote(Number(b.dataset.choice))));
 async function vote(choice) {
-  if (sending || !game?.accepting || game.correctIndex !== null) return;
-  const previous = myChoice;
-  myChoice = choice;
-  sending = true;
-  paintChoice();                     // optimistic: the tap must feel instant
-  render();                          // …and confirm "Locked in" without waiting on the network
+  if (sending || !game || !game.accepting || game.correct) return;
+  const prev = myChoice; myChoice = choice; sending = true;
+  paintChoice(); render();                                     // the tap must feel instant
   try {
-    await setDoc(
-      doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid),
-      { choice, name, at: serverTimestamp() }
-    );
+    await setDoc(doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid), { choice, name: me?.name || nameEl.value.trim(), at: serverTimestamp() });
+    store.setItem("te.vote", JSON.stringify({ q: game.qIndex, choice }));
   } catch (err) {
-    myChoice = previous;             // rules rejected it — almost always a closed window
-    paintChoice();
-    render();
-    toast(game?.accepting ? "Vote didn't send. Try again." : "Too late — answers are closed!");
-  } finally {
-    sending = false;
-  }
+    myChoice = prev; paintChoice(); render();
+    toast(game?.accepting ? "That didn't send. Tap again!" : "Too late, answers are closed!");
+  } finally { sending = false; }
 }
-
-function paintChoice() {
-  buttons.forEach((b, i) => b.classList.toggle("picked", i === myChoice));
-}
-
-function resetRound() {
-  myChoice = null;
-  sawOpen = false;
-  sitOutMsg = rand(SIT_OUT);          // fixed for this question so it doesn't reshuffle mid-reveal
+function paintChoice() { buttons.forEach((b, i) => b.classList.toggle("picked", i === myChoice)); }
+function resetQuestion(q) {
+  lastQ = q; sawOpen = false; sitOutMsg = rand(SIT_OUT);
+  try { const v = JSON.parse(store.getItem("te.vote") || "null"); myChoice = v && v.q === q ? v.choice : null; } catch { myChoice = null; }
   answersEl.classList.remove("locked", "show");
-  buttons.forEach(b => {
-    b.classList.remove("picked", "right", "wrong");
-    b.querySelector(".verdict").textContent = "";
-  });
-}
-
-// Show the "eyes up" gate; hide the answer stack and status line.
-function showEyesUp(title, sub) {
-  eyesTitleEl.textContent = title || "Eyes Up!";
-  eyesSubEl.textContent   = sub != null ? sub : "Look at the screen";
-  eyesupEl.classList.remove("gone");
-  answersEl.classList.add("gone");
-  answersEl.classList.remove("show");
-  statusEl.classList.add("gone");
-}
-
-// Reveal the answer stack; `.show` fires the staggered pop-in (idempotent until resetRound).
-function enterAnswers() {
-  eyesupEl.classList.add("gone");
-  answersEl.classList.remove("gone");
-  answersEl.classList.add("show");
-  statusEl.classList.remove("gone");
+  buttons.forEach(b => { b.classList.remove("picked", "right", "wrong"); b.querySelector(".verdict").textContent = ""; });
+  paintChoice();
 }
 
 // ===== render =====
+const ROUND_PHASES = new Set(["upcoming", "question", "answers", "reveal", "results"]);
 function render() {
-  if (!game) return;
-
-  if (game.phase === "end") { renderEnd(); return; }
-
-  // "New Game": the host wiped everything and reset to title. Anyone who has already played
-  // (or is sitting on the end screen) goes back to the name screen for a fresh round. A phone
-  // still on the name screen — or a joined player waiting for the first game — stays put.
-  if (game.phase === "title") {
-    const onEnd = views.end.classList.contains("on");
-    if ((seenPlaying || onEnd) && !views.join.classList.contains("on")) {
-      seenPlaying = false;
-      resetRound();
-      show("join");
-      joinBtn.textContent = "Join";
-      joinBtn.disabled = !nameEl.value.trim();
-    }
-    return;
+  if (!joined) {
+    if (endHold && game && (game.phase === "end" || game.phase === "closed")) return;            // still the same night's end
+    if (endHold) { endHold = false; leaveGame("A new game night has started. Join again!"); return; }
+    show("join"); return;
   }
+  if (!game) { show("play"); message("📡", "Connecting…", ""); return; }
+  if (game.phase === "end" || game.phase === "closed") { renderEnd(); return; }
+  show("play");
 
-  if (views.join.classList.contains("on")) return;   // still on the name screen
-
-  if (game.phase !== "playing") {
-    qNumEl.textContent = "Get ready…";
-    showEyesUp("Get Ready!", "The game's about to start");
-    return;
+  const inRound = ROUND_PHASES.has(game.phase) && game.round > 0;
+  setCat(inRound ? game.color : null);
+  $("round").classList.toggle("gone", !inRound);
+  if (inRound) {
+    $("rGenre").textContent = `Round ${game.round} · ${game.genre || ""}`;
+    $("rQ").textContent = game.qNum ? `Q ${game.qNum} of ${game.qTotal}` : "";
   }
-  seenPlaying = true;
+  const t = tally(); if (inRound && t.round !== game.round) setTally({ round: game.round, right: {} });
 
-  if (game.qIndex !== lastQ) { lastQ = game.qIndex; resetRound(); }
-  if (game.accepting) sawOpen = true;
-
-  qNumEl.textContent = game.qTotal
-    ? `Question ${game.qIndex + 1} of ${game.qTotal}`
-    : `Question ${game.qIndex + 1}`;
-
-  // The four answer cards only appear once the display has opened voting for this
-  // question — which the display now holds until its last card has faded in. Until then
-  // it's the "eyes up" gate. Once they've appeared they stay put through the reveal.
-  if (!sawOpen) { showEyesUp(); return; }
-
-  const revealed = game.correctIndex !== null && game.correctIndex !== undefined;
-  const open = game.accepting && !revealed;
-  const opts = game.options || [];
-
-  const firstShow = answersEl.classList.contains("gone");
-  enterAnswers();
-
-  buttons.forEach((b, i) => {
-    b.querySelector(".fit").textContent = opts[i] || "";
-    b.disabled = !open;
-  });
-  answersEl.classList.toggle("locked", !open);
-  // size the text once the boxes are laid out (fonts loaded)
-  if (firstShow) { requestAnimationFrame(fitAll); document.fonts?.ready.then(fitAll); }
-
-  if (revealed) {
-    const right = buttons[game.correctIndex];
-    right.classList.add("right");
-    right.querySelector(".verdict").textContent = "✓";
-    if (myChoice === null)                   setStatus(sitOutMsg, "wait");
-    else if (myChoice === game.correctIndex) setStatus("Correct! +1 🎉", "good");
-    else {
-      buttons[myChoice].classList.add("wrong");
-      buttons[myChoice].querySelector(".verdict").textContent = "✗";
-      setStatus("So close! Look up 👀", "bad");
+  switch (game.phase) {
+    case "lobby":    return message("👋", "You're in!", "Eyes on the big screen.<br>We're starting soon.");
+    case "hub":      return message("🎲", "Picking a genre…", game.round ? `You've got <b>${ptsText(me?.score)}</b> so far.` : "The first round is about to be picked.");
+    case "upcoming": return message("", esc(game.genre || "Next round"), `Round ${game.round} · get ready!`, true);
+    case "question":
+      if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
+      return message("👀", "Eyes up!", `Read question ${game.qNum} on the big screen.<br>Answers pop up here.`);
+    case "answers": case "reveal": return renderAnswers();
+    case "results": {
+      const n = roundRight(game.round), of = game.qTotal || 0;
+      return message("", `<span class="big-stat">${n}<span style="font-size:.45em;color:var(--muted)"> / ${of}</span></span>`,
+        `right in round ${game.round}<br><b>${ptsText(me?.score)}</b>${me?.place ? ` · <b>${placeText(me.place, me.tied)}</b> place` : ""}`);
     }
-  } else if (open) {
-    setStatus(myChoice === null ? "Tap your answer!" : "Locked in — tap another to change");
-  } else {
-    setStatus(myChoice === null ? "Answers closed 🥁" : "Locked in! Drumroll… 🥁", "wait");
+    default: return message("👀", "Eyes up!", "");
   }
 }
 
-const PODIUM = [
-  { medal: "🥇", title: "You Win!",    sub: "1st place — champion! 🎉" },
-  { medal: "🥈", title: "2nd Place!",  sub: "So close to the top! 🌟" },
-  { medal: "🥉", title: "3rd Place!",  sub: "On the podium! 🎊" },
-];
+function renderAnswers() {
+  if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
+  if (game.accepting) sawOpen = true;
+  msgEl.classList.add("gone"); statusEl.classList.remove("gone");
+  const firstShow = answersEl.classList.contains("gone");
+  answersEl.classList.remove("gone");
+  if (firstShow) answersEl.classList.add("show");
+  const correct = Array.isArray(game.correct) ? game.correct : null;
+  const open = game.accepting && !correct;
+  const opts = game.options || [];
+  buttons.forEach((b, i) => { b.querySelector(".fit").textContent = opts[i] || ""; b.disabled = !open; b.classList.toggle("gone", !opts[i]); });
+  answersEl.classList.toggle("locked", !open);
+  if (firstShow) { requestAnimationFrame(fitAll); document.fonts?.ready.then(fitAll); }
 
-function renderEnd() {
-  show("end");
-  const rows = game.leaderboard || [];
-  const mine = rows.findIndex(r => r.name === name);
-
-  // Top three get a personal winner's moment; everyone else gets the board.
-  if (mine >= 0 && mine <= 2) {
-    const p = PODIUM[mine];
-    winMedalEl.textContent = p.medal;
-    winTitleEl.textContent = p.title;
-    winSubEl.textContent   = `${p.sub}  ${rows[mine].score} pts`;
-    winBannerEl.classList.remove("gone");
-    // replay the medal pop each time we land here
-    winMedalEl.style.animation = "none"; void winMedalEl.offsetWidth; winMedalEl.style.animation = "";
-    boardTitleEl.textContent = "🏆 Final Scores";
+  if (correct) {
+    buttons.forEach((b, i) => { if (correct.includes(i)) { b.classList.add("right"); b.querySelector(".verdict").textContent = "✓"; } });
+    if (!answersEl.dataset.fitQ || answersEl.dataset.fitQ !== String(game.qIndex)) { answersEl.dataset.fitQ = game.qIndex; requestAnimationFrame(fitAll); }   // the ✓ / ✗ take room → refit once
+    const right = myChoice !== null && correct.includes(myChoice);
+    if (!scored.has(game.qIndex)) {                               // count it once toward this round's tally
+      scored.add(game.qIndex); const t = tally();
+      if (t.round === game.round) { t.right[game.qIndex] = right; setTally(t); }
+    }
+    if (myChoice === null) setStatus(sitOutMsg, "wait");
+    else if (right) setStatus(game.trick ? "Trick question, everyone's right! +1 🎉" : "Correct! +1 🎉", "good");
+    else { const b = buttons[myChoice]; b.classList.add("wrong"); b.querySelector(".verdict").textContent = "✗"; setStatus("Not this time!", "bad"); }
+  } else if (open) {
+    setStatus(myChoice === null ? "Tap your answer!" : "Locked in! Tap another to change");
   } else {
-    winBannerEl.classList.add("gone");
-    boardTitleEl.textContent = "🏆 Final Scores";
+    setStatus(myChoice === null ? (sawOpen ? "Time's up!" : "Get ready…") : "Locked in! Drumroll… 🥁", "wait");
   }
+}
 
-  boardEl.innerHTML = "";
-  rows.forEach((r, i) => {
-    const row = document.createElement("div");
-    row.className = "row" + (r.name === name ? " me" : "");
-    const rank = document.createElement("span"); rank.className = "rank"; rank.textContent = i + 1;
-    const nm   = document.createElement("span"); nm.className   = "nm";   nm.textContent   = r.name;
-    const pts  = document.createElement("span"); pts.className  = "pts";  pts.textContent  = r.score;
-    row.append(rank, nm, pts);
-    boardEl.appendChild(row);
-  });
+// ===== end of the night: top 3 + you, thanks, survey =====
+function renderEnd() {
+  show("end"); setCat(null);
+  const rows = game?.leaderboard || [];
+  const myPlace = me?.place, myPts = me?.score || 0;
+  const top = rows.filter((r, i) => i < 3 || r.place <= 3).slice(0, 6);    // ties at 3rd can add a row or two
+  const meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
+  const medal = $("eMedal"), banner = $("eBanner");
+  banner.className = "banner";
+  if (game?.phase === "closed" || !rows.length) { medal.classList.add("gone"); banner.textContent = "That's a wrap!"; }
+  else if (game.tie && myPlace === 1) { medal.textContent = "🤝"; medal.classList.remove("gone"); banner.textContent = "Tied for 1st! Watch the big screen for the tiebreaker!"; banner.classList.add("tie"); }
+  else if (myPlace >= 1 && myPlace <= 3 && myPts > 0) {
+    medal.textContent = ["🥇", "🥈", "🥉"][myPlace - 1]; medal.classList.remove("gone");
+    banner.textContent = myPlace === 1 ? "You win!" : `${placeText(myPlace, me.tied)} place!`; banner.classList.add("win");
+  } else if (game.tie) { medal.classList.add("gone"); banner.textContent = "Tie for 1st! Tiebreaker on the big screen!"; banner.classList.add("tie"); }
+  else { medal.classList.add("gone"); banner.textContent = "Final Scores"; }
 
-  myPlaceEl.textContent = !rows.length ? "No scores recorded."
-    : mine < 0 ? "Thanks for playing! 🐾"
-    : mine <= 2 ? ""
-    : `You finished #${mine + 1}. Thanks for playing! 🐾`;
+  const row = (r, mine) => `<div class="row${r.place === 1 ? " p1" : ""}${mine ? " me" : ""}"><span class="rk">${r.place <= 3 ? ["🥇", "🥈", "🥉"][r.place - 1] : placeText(r.place, r.tied)}</span>` +
+    `<span class="nm">${esc(r.name)}</span><span class="pt">${r.points}</span></div>`;
+  let html = top.map(r => row(r, me && r.name === me.name && r.points === myPts)).join("");
+  if (me && !meOnTop && myPlace) html += `<div class="gap">⋮</div>` + row({ name: me.name + " (you)", points: myPts, place: myPlace, tied: me.tied }, true);
+  $("eBoard").innerHTML = html;
+
+  const s = $("survey"), url = game?.survey;
+  s.classList.toggle("gone", !url); if (url) s.href = url;
 }
 
 // ===== boot =====
-// The listener must wait for sign-in: rules require an authenticated read, and a
-// permission-denied kills an onSnapshot for good rather than retrying it.
 let watching = false;
 function watchGame() {
-  if (watching) return;
-  watching = true;
-  onSnapshot(gameRef, snap => {
-    game = snap.data() || null;
-    render();
-  }, err => {
-    console.error(err);
-    toast("Lost connection to the game.");
-  });
+  if (watching) return; watching = true;
+  onSnapshot(gameRef, snap => { game = snap.data() || null; setOffline(false); render(); },
+    err => { console.error(err); setOffline(true); });
 }
-
-onAuthStateChanged(auth, user => {
+onAuthStateChanged(auth, async user => {
   if (!user) return;
-  uid = user.uid;
-  joinBtn.textContent = "Join";
-  joinBtn.disabled = !nameEl.value.trim();
-  joinHint.textContent = "Pick a name the room will recognise.";
-  watchGame();
+  uid = user.uid; joinBtn.textContent = "Join"; canJoin(); watchGame();
+  try { const s = await getDoc(playerRef(uid)); if (s.exists()) enterGame(); } catch (e) { console.warn(e); }   // back after a reload: still in
 });
-
 signInAnonymously(auth).catch(err => {
-  console.error(err);
-  joinBtn.textContent = "Offline";
-  joinHint.textContent = "Can't reach the game. Check the wifi and reload.";
-});
-
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") keepAwake();
+  console.error(err); joinBtn.textContent = "Offline"; joinHint.textContent = "Can't reach the game. Check your signal and reload.";
 });
