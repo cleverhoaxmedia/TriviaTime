@@ -16,14 +16,17 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { initializeAuth, browserSessionPersistence, browserLocalPersistence, signInAnonymously, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, collection, getDoc, getDocs, setDoc, onSnapshot, serverTimestamp }
+import { initializeFirestore, doc, collection, getDoc, getDocs, setDoc, onSnapshot, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, GAME_ID } from "./config.js";
 
 const TEST = new URLSearchParams(location.search).has("test");
 const app  = initializeApp(firebaseConfig);
 const auth = TEST ? initializeAuth(app, { persistence: browserSessionPersistence }) : initializeAuth(app, { persistence: browserLocalPersistence });
-const db   = getFirestore(app);
+// iPhone / iPad (every browser there is Safari underneath): Firebase's default streaming can hold an update back until the
+// next one arrives — the iPad ran "a step behind" in the 2026-12-16 device test. Plain long-polling delivers each at once.
+const APPLE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const db   = initializeFirestore(app, APPLE ? { experimentalForceLongPolling: true } : {});
 const gameRef   = doc(db, "games", GAME_ID);
 const playerRef = uid => doc(db, "games", GAME_ID, "players", uid);
 const store = TEST ? sessionStorage : localStorage;
