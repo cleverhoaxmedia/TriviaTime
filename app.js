@@ -266,7 +266,7 @@ function renderEnd() {
   else if (mine && !tb.winner) {                                            // tied, card not picked yet
     const next = (tb.fighters || []).find(f => f && !f.team);
     banner.textContent = next && next.name === me.name ? `${me.name.toUpperCase()}, pick a mascot on the big screen!`
-      : `Waiting for ${next ? next.name.toUpperCase() : "the others"} to pick a mascot…`;
+      : "You're up soon!";
     const myTurn = !!next && next.name === me.name;
     if (myTurn) banner.classList.add("win", "ping"); else banner.classList.add("tie");
     medal.textContent = myTurn ? "👉" : "⏳"; medal.classList.remove("gone");
