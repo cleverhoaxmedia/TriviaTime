@@ -192,7 +192,7 @@ function render() {
       return message("👀", "Eyes up!", `Read question ${game.qNum} on the big screen.<br>Answers pop up here.`);
     case "answers": case "reveal": return renderAnswers();
     case "results": {
-      const n = roundRight(game.round), of = game.qTotal || 0;
+      const n = typeof me?.rr === "number" ? me.rr : roundRight(game.round), of = game.qTotal || 0;   // rr: counted by the game
       return message("", `<span class="big-stat">${n}<span style="font-size:.45em;color:var(--muted)"> / ${of}</span></span>`,
         `right in round ${game.round}<br><b>${ptsText(me?.score)}</b>${me?.place ? ` · <b>${placeText(me.place, me.tied)}</b> place` : ""}`);
     }
@@ -262,7 +262,15 @@ function renderEnd() {
   if (cardState) medal.classList.add("gone");
   if (cardState === "win") { banner.textContent = "YOU WIN!"; banner.classList.add("win", "ping"); }
   else if (cardState === "lose") { banner.textContent = "Better Luck Next Time!"; banner.classList.add("lose", "ping"); }
-  else if (cardState === "fighter") { banner.textContent = "Watch the big screen!"; banner.classList.add("tie"); }
+  else if (cardState === "fighter") { banner.textContent = "Ready to fight! Watch the big screen!"; banner.classList.add("tie"); }
+  else if (mine && !tb.winner) {                                            // tied, card not picked yet
+    const next = (tb.fighters || []).find(f => f && !f.team);
+    banner.textContent = next && next.name === me.name ? `${me.name.toUpperCase()}, pick a mascot on the big screen!`
+      : `Waiting for ${next ? next.name.toUpperCase() : "the others"} to pick a mascot…`;
+    const myTurn = !!next && next.name === me.name;
+    if (myTurn) banner.classList.add("win", "ping"); else banner.classList.add("tie");
+    medal.textContent = myTurn ? "👉" : "⏳"; medal.classList.remove("gone");
+  }
   else if (tb && tb.winner) { medal.classList.add("gone"); banner.textContent = `${tb.winner} wins the tiebreaker!`; banner.classList.add("win"); }
   else if (game?.phase === "closed" || !rows.length) { medal.classList.add("gone"); banner.textContent = "That's a wrap!"; }
   else if (game.tie && myPlace === 1) { medal.textContent = "🤝"; medal.classList.remove("gone"); banner.textContent = "Tied for 1st! Watch the big screen for the tiebreaker!"; banner.classList.add("tie"); }
@@ -277,9 +285,12 @@ function renderEnd() {
   let html = top.map(r => row(r, me && r.name === me.name && r.points === myPts)).join("");
   if (me && !meOnTop && myPlace) html += `<div class="gap">⋮</div>` + row({ name: me.name + " (you)", points: myPts, place: myPlace, tied: me.tied }, true);
   $("eBoard").innerHTML = html;
+  $("eBoard").classList.toggle("gone", !!(mine && !tb.winner));             // mid-tiebreaker: the card / pick prompt, not the scores
+  const midTb = !!(mine && !tb.winner);
+  document.querySelector("#end .thanks")?.classList.toggle("gone", midTb);
 
   const s = $("survey"), url = game?.survey;
-  s.classList.toggle("gone", !url); if (url) s.href = url;
+  s.classList.toggle("gone", !url || midTb); if (url) s.href = url;      // the survey waits for the tiebreaker's result
 }
 
 // ===== boot =====
