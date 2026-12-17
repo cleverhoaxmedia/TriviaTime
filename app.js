@@ -153,7 +153,7 @@ function watchMe() {
     lastScore = pts;
     const pl = $("place");
     pl.classList.toggle("gone", !me.place || !pts);
-    if (me.place) pl.textContent = placeText(me.place, me.tied);
+    if (me.place) pl.textContent = ord(me.place);        // no "T-": a tie is more fun as a surprise (host)
     if (views.end.classList.contains("on")) renderEnd();
     else if (game?.phase === "results" || game?.phase === "lobby") render();   // Smartest In The Room marks you · the Holding Screen has your name
   }, err => console.warn(err));
@@ -209,7 +209,7 @@ function render() {
     case "upcoming": return message("", esc(game.genre || "Next round"), `Round ${game.round} · get ready!`, true);
     case "question":
       if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
-      return message("👀", "Eyes up!", `Read question ${game.qNum} on the big screen.<br>Answers pop up here.`);
+      return message("👀", "Eyes up!", `Read Question ${game.qNum} on the big screen.<br>Answers pop up here.`);
     case "answers": case "reveal": return renderAnswers();
     case "results": {                                                // the leaderboard so far (top 5 + you)
       message("", "Smartest In The Room", `After round ${game.round}`, false, "logo");
