@@ -5,9 +5,9 @@
 // the display. Started from LPS Minicon's Players/app.js.
 //
 // What the phone shows, by the game's phase:
-//   lobby · hub      → "You're in!" / "Picking a genre…"           upcoming → Round N + the genre, in its colour
+//   lobby · hub      → Holding Screen / "Picking a genre…"           upcoming → Round N + the genre, in its colour
 //   question         → "Eyes up!" (read it on the big screen)      answers  → A–D in the big screen's order; tap to lock
-//   reveal           → ✓ / ✗ (+1)                                   results  → the leaderboard so far (top 5 + you)
+//   reveal           → ✓ / ✗ (+1)                                   results  → Smartest In The Room (top 5 + you)
 //   end              → top 3 + you, "Thanks for playing!", survey button      (stays up until the next night)
 //
 // Testing several phones in one browser: add ?test to the URL — each tab is then its own anonymous player (kept
@@ -74,10 +74,11 @@ function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("sh
 function setStatus(text, tone) { statusEl.textContent = text; statusEl.className = "status" + (tone ? " " + tone : ""); }
 function setCat(color) { document.documentElement.style.setProperty("--cat", color || "#6c7bff"); }
 const rBoard = $("rBoard");
-const boardRow = (r, mine) => `<div class="row${r.place === 1 ? " p1" : ""}${mine ? " me" : ""}"><span class="rk">${r.place <= 3 ? ["🥇", "🥈", "🥉"][r.place - 1] : placeText(r.place, r.tied)}</span>` +
+const boardRow = (r, mine, noRank) => `<div class="row${r.place === 1 ? " p1" : ""}${mine ? " me" : ""}">${noRank ? "" : `<span class="rk">${r.place <= 3 ? ["🥇", "🥈", "🥉"][r.place - 1] : placeText(r.place, r.tied)}</span>`}` +
   `<span class="nm">${esc(r.name)}</span><span class="pt">${r.points}</span></div>`;
-function message(icon, title, line, catTitle) {
+function message(icon, title, line, catTitle, logo) {
   rBoard.classList.add("gone");
+  $("mLogo").classList.toggle("gone", !logo); msgEl.classList.toggle("hold", logo === "hold");
   answersEl.classList.add("gone"); statusEl.classList.add("gone"); msgEl.classList.remove("gone");
   $("mIcon").textContent = icon; $("mIcon").classList.toggle("gone", !icon);
   $("mTitle").innerHTML = title; $("mTitle").classList.toggle("cat", !!catTitle);
@@ -140,7 +141,7 @@ function watchMe() {
     pl.classList.toggle("gone", !me.place || !pts);
     if (me.place) pl.textContent = placeText(me.place, me.tied);
     if (views.end.classList.contains("on")) renderEnd();
-    else if (game?.phase === "results") render();                         // the leaderboard so far marks you
+    else if (game?.phase === "results" || game?.phase === "lobby") render();   // Smartest In The Room marks you · the Holding Screen has your name
   }, err => console.warn(err));
 }
 
@@ -189,7 +190,7 @@ function render() {
   const t = tally(); if (inRound && t.round !== game.round) setTally({ round: game.round, right: {} });
 
   switch (game.phase) {
-    case "lobby":    return message("👋", "You're in!", "Eyes on the big screen.<br>We're starting soon.");
+    case "lobby":    return message("", `You're in, ${esc(me?.name || "")}!`, `Hang tight! The game starts soon.<div class="dots"><i></i><i></i><i></i></div>`, false, "hold");   // Holding Screen
     case "hub":      return message("🎲", "Picking a genre…", game.round ? `You've got <b>${ptsText(me?.score)}</b> so far.` : "The first round is about to be picked.");
     case "upcoming": return message("", esc(game.genre || "Next round"), `Round ${game.round} · get ready!`, true);
     case "question":
@@ -197,11 +198,11 @@ function render() {
       return message("👀", "Eyes up!", `Read question ${game.qNum} on the big screen.<br>Answers pop up here.`);
     case "answers": case "reveal": return renderAnswers();
     case "results": {                                                // the leaderboard so far (top 5 + you)
-      message("", "Leaderboard so far", `After round ${game.round}`);
+      message("", "Smartest In The Room", `After round ${game.round}`, false, "logo");
       const rows = game.leaderboard || [], myPts = me?.score || 0;
       const top = rows.slice(0, 5), meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
-      let html = top.map(r => boardRow(r, me && r.name === me.name && r.points === myPts)).join("");
-      if (me && !meOnTop && me.place) html += `<div class="gap">⋮</div>` + boardRow({ name: me.name + " (you)", points: myPts, place: me.place, tied: me.tied }, true);
+      let html = top.map(r => boardRow(r, me && r.name === me.name && r.points === myPts, true)).join("");   // no place numbers mid-game (host)
+      if (me && !meOnTop && me.place) html += `<div class="gap">⋮</div>` + boardRow({ name: me.name + " (you)", points: myPts, place: me.place, tied: me.tied }, true, true);
       rBoard.innerHTML = html; rBoard.classList.toggle("gone", !html);
       return;
     }

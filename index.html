@@ -66,6 +66,11 @@
 
   /* ===== big centre message (eyes up / get ready / round done) ===== */
   .msg{flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 8px}
+  .msg .mlogo{width:min(260px,62vw);height:auto;filter:drop-shadow(0 6px 0 rgba(0,0,0,.35))}
+  .msg.hold .mlogo{width:min(320px,78vw);margin-bottom:10px}
+  .msg.hold .dots i{display:inline-block;width:12px;height:12px;margin:14px 5px 0;border-radius:50%;background:var(--gold);animation:holdDot 1.2s ease-in-out infinite}
+  .msg.hold .dots i:nth-child(2){animation-delay:.2s} .msg.hold .dots i:nth-child(3){animation-delay:.4s}
+  @keyframes holdDot{0%,100%{opacity:.25;transform:scale(.7)}50%{opacity:1;transform:none}}
   .msg .icon{font-size:clamp(76px,26vw,140px);line-height:1;animation:bob 2.2s ease-in-out infinite}
   @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
   .msg .title{font-family:var(--display);font-weight:700;font-size:clamp(34px,10.5vw,56px);line-height:1.02;color:#fff}
@@ -163,9 +168,9 @@
       <img class="logo" src="logo.svg" alt="Trivia Engine">
       <div class="tag">Play along on your phone!</div>
       <input id="name" type="text" maxlength="16" autocomplete="off" autocapitalize="words" spellcheck="false"
-             placeholder="Pick a nickname" aria-label="Pick a nickname">
+             placeholder="Pick a screen name" aria-label="Pick a screen name">
       <button class="btn" id="joinBtn" disabled>Connecting…</button>
-      <div class="sub" id="joinHint">A nickname is all we need. It shows on the big screen's leaderboard.</div>
+      <div class="sub" id="joinHint">A screen name is all we need. It shows on the big screen's leaderboard.</div>
     </section>
 
     <!-- Play (everything between joining and the end of the night) -->
@@ -177,7 +182,7 @@
       </header>
       <div class="round gone" id="round"><span class="rg" id="rGenre"></span><span class="rq" id="rQ"></span></div>
 
-      <div class="msg" id="msg"><div class="icon" id="mIcon">👀</div><div class="title" id="mTitle">You're in!</div><div class="line" id="mLine">Eyes on the big screen.</div></div>
+      <div class="msg" id="msg"><img class="mlogo gone" id="mLogo" src="logo.svg" alt="Trivia Engine"><div class="icon" id="mIcon">👀</div><div class="title" id="mTitle">You're in!</div><div class="line" id="mLine">Eyes on the big screen.</div></div>
 
       <div class="board gone" id="rBoard"></div>
       <div class="status gone" id="status"></div>
