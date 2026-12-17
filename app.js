@@ -7,7 +7,7 @@
 // What the phone shows, by the game's phase:
 //   lobby · hub      → "You're in!" / "Picking a genre…"           upcoming → Round N + the genre, in its colour
 //   question         → "Eyes up!" (read it on the big screen)      answers  → A–D in the big screen's order; tap to lock
-//   reveal           → ✓ / ✗ (+1)                                   results  → this round "6 / 8", points, place
+//   reveal           → ✓ / ✗ (+1)                                   results  → the leaderboard so far (top 5 + you)
 //   end              → top 3 + you, "Thanks for playing!", survey button      (stays up until the next night)
 //
 // Testing several phones in one browser: add ?test to the URL — each tab is then its own anonymous player (kept
@@ -73,7 +73,11 @@ let toastT = 0;
 function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2800); }
 function setStatus(text, tone) { statusEl.textContent = text; statusEl.className = "status" + (tone ? " " + tone : ""); }
 function setCat(color) { document.documentElement.style.setProperty("--cat", color || "#6c7bff"); }
+const rBoard = $("rBoard");
+const boardRow = (r, mine) => `<div class="row${r.place === 1 ? " p1" : ""}${mine ? " me" : ""}"><span class="rk">${r.place <= 3 ? ["🥇", "🥈", "🥉"][r.place - 1] : placeText(r.place, r.tied)}</span>` +
+  `<span class="nm">${esc(r.name)}</span><span class="pt">${r.points}</span></div>`;
 function message(icon, title, line, catTitle) {
+  rBoard.classList.add("gone");
   answersEl.classList.add("gone"); statusEl.classList.add("gone"); msgEl.classList.remove("gone");
   $("mIcon").textContent = icon; $("mIcon").classList.toggle("gone", !icon);
   $("mTitle").innerHTML = title; $("mTitle").classList.toggle("cat", !!catTitle);
@@ -136,6 +140,7 @@ function watchMe() {
     pl.classList.toggle("gone", !me.place || !pts);
     if (me.place) pl.textContent = placeText(me.place, me.tied);
     if (views.end.classList.contains("on")) renderEnd();
+    else if (game?.phase === "results") render();                         // the leaderboard so far marks you
   }, err => console.warn(err));
 }
 
@@ -179,7 +184,7 @@ function render() {
   $("round").classList.toggle("gone", !inRound);
   if (inRound) {
     $("rGenre").textContent = `Round ${game.round} · ${game.genre || ""}`;
-    $("rQ").textContent = game.qNum ? `Q ${game.qNum} of ${game.qTotal}` : "";
+    $("rQ").textContent = game.qNum && game.phase !== "results" ? `Q ${game.qNum} of ${game.qTotal}` : "";
   }
   const t = tally(); if (inRound && t.round !== game.round) setTally({ round: game.round, right: {} });
 
@@ -191,10 +196,14 @@ function render() {
       if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
       return message("👀", "Eyes up!", `Read question ${game.qNum} on the big screen.<br>Answers pop up here.`);
     case "answers": case "reveal": return renderAnswers();
-    case "results": {
-      const n = typeof me?.rr === "number" ? me.rr : roundRight(game.round), of = game.qTotal || 0;   // rr: counted by the game
-      return message("", `<span class="big-stat">${n}<span style="font-size:.45em;color:var(--muted)"> / ${of}</span></span>`,
-        `right in round ${game.round}<br><b>${ptsText(me?.score)}</b>${me?.place ? ` · <b>${placeText(me.place, me.tied)}</b> place` : ""}`);
+    case "results": {                                                // the leaderboard so far (top 5 + you)
+      message("", "Leaderboard so far", `After round ${game.round}`);
+      const rows = game.leaderboard || [], myPts = me?.score || 0;
+      const top = rows.slice(0, 5), meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
+      let html = top.map(r => boardRow(r, me && r.name === me.name && r.points === myPts)).join("");
+      if (me && !meOnTop && me.place) html += `<div class="gap">⋮</div>` + boardRow({ name: me.name + " (you)", points: myPts, place: me.place, tied: me.tied }, true);
+      rBoard.innerHTML = html; rBoard.classList.toggle("gone", !html);
+      return;
     }
     default: return message("👀", "Eyes up!", "");
   }
@@ -203,7 +212,7 @@ function render() {
 function renderAnswers() {
   if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
   if (game.accepting) sawOpen = true;
-  msgEl.classList.add("gone"); statusEl.classList.remove("gone");
+  msgEl.classList.add("gone"); rBoard.classList.add("gone"); statusEl.classList.remove("gone");
   const firstShow = answersEl.classList.contains("gone");
   answersEl.classList.remove("gone");
   if (firstShow) answersEl.classList.add("show");
@@ -280,8 +289,7 @@ function renderEnd() {
   } else if (game.tie) { medal.classList.add("gone"); banner.textContent = "Tie for 1st! Tiebreaker on the big screen!"; banner.classList.add("tie"); }
   else { medal.classList.add("gone"); banner.textContent = "Final Scores"; }
 
-  const row = (r, mine) => `<div class="row${r.place === 1 ? " p1" : ""}${mine ? " me" : ""}"><span class="rk">${r.place <= 3 ? ["🥇", "🥈", "🥉"][r.place - 1] : placeText(r.place, r.tied)}</span>` +
-    `<span class="nm">${esc(r.name)}</span><span class="pt">${r.points}</span></div>`;
+  const row = boardRow;
   let html = top.map(r => row(r, me && r.name === me.name && r.points === myPts)).join("");
   if (me && !meOnTop && myPlace) html += `<div class="gap">⋮</div>` + row({ name: me.name + " (you)", points: myPts, place: myPlace, tied: me.tied }, true);
   $("eBoard").innerHTML = html;

@@ -120,6 +120,8 @@
   .board .row .pt{color:var(--gold)}
   .board .row.p1{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 14%,var(--surface))}
   .board .row.me{border-color:var(--cat);box-shadow:0 0 0 3px color-mix(in srgb,var(--cat) 45%,transparent)}
+  #rBoard{margin:14px auto 0}
+  .msg:has(~ #rBoard:not(.gone)){flex:0 0 auto;margin-top:22px}   /* leaderboard so far: title up top, list right under it */
   .board .gap{color:var(--muted);font-size:22px;line-height:.6}
   .banner{font-family:var(--display);font-weight:700;font-size:clamp(30px,9vw,46px);line-height:1.05}
   .banner.win{color:var(--gold)} .banner.tie{color:var(--bad)} .banner.lose{color:#c9cde0}
@@ -177,6 +179,7 @@
 
       <div class="msg" id="msg"><div class="icon" id="mIcon">👀</div><div class="title" id="mTitle">You're in!</div><div class="line" id="mLine">Eyes on the big screen.</div></div>
 
+      <div class="board gone" id="rBoard"></div>
       <div class="status gone" id="status"></div>
       <div class="answers gone" id="answers">
         <button class="ans" data-choice="0"><span class="letter">A</span><span class="atext"><span class="fit"></span></span><span class="verdict"></span></button>
