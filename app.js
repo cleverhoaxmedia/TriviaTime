@@ -10,19 +10,23 @@
 //   reveal           → ✓ / ✗ (+1)                                   results  → Smartest In The Room (top 5 + you)
 //   end              → top 3 + you, "Thanks for playing!", survey button      (stays up until the next night)
 //
-// Testing several phones in one browser: add ?test to the URL — each tab is then its own anonymous player (kept
-// through a reload of that tab, like a real phone).
+// No sign-in (2026-12-17): Firebase caps new anonymous sign-ins at 100 an hour per Wi-Fi network, too few for a big
+// bar night. Each phone instead makes a long random key the first time (kept in the browser) and uses it as its
+// player id. The rules let anyone open a record whose key they hold, but only the game laptop can list them, so
+// nobody can learn another phone's key. Each player gets a random emoji + a hidden 4-digit tag (names.js) so two
+// "Sam"s can tell themselves apart; hateful names get a fake "Connection Error 13" and a random name.
+//
+// Testing several phones in one browser: add ?test to the URL — each tab is then its own player (kept through a
+// reload of that tab, like a real phone).
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { initializeAuth, browserSessionPersistence, browserLocalPersistence, signInAnonymously, onAuthStateChanged }
-  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { initializeFirestore, doc, collection, getDoc, getDocs, setDoc, onSnapshot, serverTimestamp }
+import { initializeFirestore, doc, getDoc, setDoc, onSnapshot, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, GAME_ID } from "./config.js";
+import { nameOk, randomName, randomEmoji, randomTag, label } from "./names.js";
 
 const TEST = new URLSearchParams(location.search).has("test");
 const app  = initializeApp(firebaseConfig);
-const auth = TEST ? initializeAuth(app, { persistence: browserSessionPersistence }) : initializeAuth(app, { persistence: browserLocalPersistence });
 // iPhone / iPad (every browser there is Safari underneath): Firebase's default streaming can hold an update back until the
 // next one arrives — the iPad ran "a step behind" in the 2026-12-16 device test. Plain long-polling delivers each at once.
 const APPLE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -30,6 +34,15 @@ const db   = initializeFirestore(app, APPLE ? { experimentalForceLongPolling: tr
 const gameRef   = doc(db, "games", GAME_ID);
 const playerRef = uid => doc(db, "games", GAME_ID, "players", uid);
 const store = TEST ? sessionStorage : localStorage;
+function myKey() {                                    // this phone's player id: 24 random characters, made once
+  let k = store.getItem("te.key");
+  if (!k || !/^[A-Za-z0-9_-]{20,40}$/.test(k)) {
+    const b = crypto.getRandomValues(new Uint8Array(18));
+    k = btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    store.setItem("te.key", k);
+  }
+  return k;
+}
 
 const $ = id => document.getElementById(id);
 const views = { join: $("join"), play: $("play"), end: $("end") };
@@ -95,16 +108,17 @@ const canJoin = () => { joinBtn.disabled = !uid || !nameEl.value.trim(); };
 nameEl.addEventListener("input", canJoin);
 nameEl.addEventListener("keydown", e => { if (e.key === "Enter" && !joinBtn.disabled) joinBtn.click(); });
 joinBtn.addEventListener("click", async () => {
-  const chosen = nameEl.value.trim().replace(/\s+/g, " ").slice(0, 16);
+  let chosen = nameEl.value.trim().replace(/\s+/g, " ").slice(0, 16);
   if (!chosen || !uid) return;
   joinBtn.disabled = true; joinBtn.textContent = "Joining…";
+  if (!nameOk(chosen)) {                                   // hateful name → a believable glitch + a random name (host)
+    chosen = randomName(); nameEl.value = chosen;
+    joinHint.innerHTML = `<span class="err">Sorry! Connection Error 13. Could not connect to naming server, assigning random name</span>`;
+    await new Promise(r => setTimeout(r, 2600));
+  }
   try {
-    const others = await getDocs(collection(db, "games", GAME_ID, "players"));   // one name per player, so the board is clear
-    if (others.docs.some(d => d.id !== uid && String(d.data().name || "").toLowerCase() === chosen.toLowerCase())) {
-      toast("Someone's already using that name. Try another!"); joinBtn.textContent = "Join"; canJoin(); return;
-    }
-    await setDoc(playerRef(uid), { name: chosen, score: 0, joinedAt: serverTimestamp() });
-    store.setItem("te.name", chosen);
+    await setDoc(playerRef(uid), { name: chosen, score: 0, joinedAt: serverTimestamp(), emoji: randomEmoji(), tag: randomTag() });
+    store.setItem("te.name", chosen); joinHint.textContent = "";
     enterGame();
   } catch (err) {
     console.error(err); joinBtn.textContent = "Join"; canJoin(); toast("Couldn't join. Check your connection.");
@@ -132,7 +146,7 @@ function watchMe() {
       return;
     }
     me = snap.data();
-    $("who").textContent = me.name;
+    $("who").textContent = label(me); $("tag").textContent = me.tag ? "#" + me.tag : "";
     const pts = me.score || 0, chip = $("pts");
     chip.textContent = pts === 1 ? "1 pt" : pts + " pts";
     if (lastScore !== null && pts > lastScore) { chip.classList.remove("bump"); void chip.offsetWidth; chip.classList.add("bump"); }
@@ -152,7 +166,7 @@ async function vote(choice) {
   const prev = myChoice; myChoice = choice; sending = true;
   paintChoice(); render();                                     // the tap must feel instant
   try {
-    await setDoc(doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid), { choice, name: me?.name || nameEl.value.trim(), at: serverTimestamp() });
+    await setDoc(doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid), { choice, name: me ? label(me) : nameEl.value.trim(), at: serverTimestamp() });
     store.setItem("te.vote", JSON.stringify({ q: game.qIndex, choice }));
   } catch (err) {
     myChoice = prev; paintChoice(); render();
@@ -190,7 +204,7 @@ function render() {
   const t = tally(); if (inRound && t.round !== game.round) setTally({ round: game.round, right: {} });
 
   switch (game.phase) {
-    case "lobby":    return message("", `You're in, ${esc(me?.name || "")}!`, `Hang tight! The game starts soon.<div class="dots"><i></i><i></i><i></i></div>`, false, "hold");   // Holding Screen
+    case "lobby":    return message("", `You're in, ${esc(label(me))}!`, `Hang tight! The game starts soon.<div class="dots"><i></i><i></i><i></i></div>`, false, "hold");   // Holding Screen
     case "hub":      return message("🎲", "Picking a genre…", game.round ? `You've got <b>${ptsText(me?.score)}</b> so far.` : "The first round is about to be picked.");
     case "upcoming": return message("", esc(game.genre || "Next round"), `Round ${game.round} · get ready!`, true);
     case "question":
@@ -200,9 +214,9 @@ function render() {
     case "results": {                                                // the leaderboard so far (top 5 + you)
       message("", "Smartest In The Room", `After round ${game.round}`, false, "logo");
       const rows = game.leaderboard || [], myPts = me?.score || 0;
-      const top = rows.slice(0, 5), meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
-      let html = top.map(r => boardRow(r, me && r.name === me.name && r.points === myPts, true)).join("");   // no place numbers mid-game (host)
-      if (me && !meOnTop && me.place) html += `<div class="gap">⋮</div>` + boardRow({ name: me.name + " (you)", points: myPts, place: me.place, tied: me.tied }, true, true);
+      const top = rows.slice(0, 5), meOnTop = !!me && top.some(r => r.name === label(me) && r.points === myPts);
+      let html = top.map(r => boardRow(r, me && r.name === label(me) && r.points === myPts, true)).join("");   // no place numbers mid-game (host)
+      if (me && !meOnTop && me.place) html += `<div class="gap">⋮</div>` + boardRow({ name: label(me) + " (you)", points: myPts, place: me.place, tied: me.tied }, true, true);
       rBoard.innerHTML = html; rBoard.classList.toggle("gone", !html);
       return;
     }
@@ -262,12 +276,13 @@ function renderEnd() {
   const rows = game?.leaderboard || [];
   const myPlace = me?.place, myPts = me?.score || 0;
   const top = rows.filter((r, i) => i < 3 || r.place <= 3).slice(0, 6);    // ties at 3rd can add a row or two
-  const meOnTop = !!me && top.some(r => r.name === me.name && r.points === myPts);
+  const myName = me ? label(me) : "";                       // boards + tiebreaker show "Name 🦊"
+  const meOnTop = !!me && top.some(r => r.name === myName && r.points === myPts);
   const medal = $("eMedal"), banner = $("eBanner");
   banner.className = "banner";
-  const tb = game?.tb, mine = tb && me ? (tb.fighters || []).find(f => f && f.name === me.name) : null;
+  const tb = game?.tb, mine = tb && me ? (tb.fighters || []).find(f => f && f.name === myName) : null;
   // Final tiebreaker: your card from the moment you pick it ("Your Fighter:"), flipped to its Lose card if you're out
-  const cardState = mine && mine.team ? (tb.winner === me.name ? "win" : mine.out || (tb.winner && tb.winner !== me.name) ? "lose" : "fighter") : "";
+  const cardState = mine && mine.team ? (tb.winner === myName ? "win" : mine.out || (tb.winner && tb.winner !== myName) ? "lose" : "fighter") : "";
   showFighter(mine && mine.team, cardState);
   if (cardState) medal.classList.add("gone");
   if (cardState === "win") { banner.textContent = "YOU WIN!"; banner.classList.add("win", "ping"); }
@@ -275,9 +290,9 @@ function renderEnd() {
   else if (cardState === "fighter") { banner.textContent = "Ready to fight! Watch the big screen!"; banner.classList.add("tie"); }
   else if (mine && !tb.winner) {                                            // tied, card not picked yet
     const next = (tb.fighters || []).find(f => f && !f.team);
-    banner.textContent = next && next.name === me.name ? `${me.name.toUpperCase()}, pick a mascot on the big screen!`
+    banner.textContent = next && next.name === myName ? `${me.name.toUpperCase()}, pick a mascot on the big screen!`
       : "You're up soon!";
-    const myTurn = !!next && next.name === me.name;
+    const myTurn = !!next && next.name === myName;
     if (myTurn) banner.classList.add("win", "ping"); else banner.classList.add("tie");
     medal.textContent = myTurn ? "👉" : "⏳"; medal.classList.remove("gone");
   }
@@ -291,8 +306,8 @@ function renderEnd() {
   else { medal.classList.add("gone"); banner.textContent = "Final Scores"; }
 
   const row = boardRow;
-  let html = top.map(r => row(r, me && r.name === me.name && r.points === myPts)).join("");
-  if (me && !meOnTop && myPlace) html += `<div class="gap">⋮</div>` + row({ name: me.name + " (you)", points: myPts, place: myPlace, tied: me.tied }, true);
+  let html = top.map(r => row(r, me && r.name === myName && r.points === myPts)).join("");
+  if (me && !meOnTop && myPlace) html += `<div class="gap">⋮</div>` + row({ name: myName + " (you)", points: myPts, place: myPlace, tied: me.tied }, true);
   $("eBoard").innerHTML = html;
   $("eBoard").classList.toggle("gone", !!(mine && !tb.winner));             // mid-tiebreaker: the card / pick prompt, not the scores
   const midTb = !!(mine && !tb.winner);
@@ -309,11 +324,6 @@ function watchGame() {
   onSnapshot(gameRef, snap => { game = snap.data() || null; setOffline(false); render(); },
     err => { console.error(err); setOffline(true); });
 }
-onAuthStateChanged(auth, async user => {
-  if (!user) return;
-  uid = user.uid; joinBtn.textContent = "Join"; canJoin(); watchGame();
-  try { const s = await getDoc(playerRef(uid)); if (s.exists()) enterGame(); } catch (e) { console.warn(e); }   // back after a reload: still in
-});
-signInAnonymously(auth).catch(err => {
-  console.error(err); joinBtn.textContent = "Offline"; joinHint.textContent = "Can't reach the game. Check your signal and reload.";
-});
+uid = myKey(); joinBtn.textContent = "Join"; canJoin(); watchGame();
+getDoc(playerRef(uid)).then(s => { if (s.exists()) enterGame(); })       // back after a reload: still in
+  .catch(err => { console.warn(err); joinHint.textContent = "Can't reach the game. Check your signal and reload."; });

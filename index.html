@@ -38,6 +38,10 @@
   .logo{width:min(320px,78vw);height:auto;filter:drop-shadow(0 6px 0 rgba(0,0,0,.35))}
   .tag{font-family:var(--display);font-weight:700;color:var(--gold);font-size:clamp(22px,6.5vw,30px);letter-spacing:.02em}
   .sub{color:var(--muted);font-size:17px;max-width:30ch;line-height:1.35}
+  .sub:empty{display:none}
+  .sub .err{color:#ff9b8a}                                  /* the fake "Connection Error 13" (hateful name → random name) */
+  .top .tag{flex:0 0 auto;color:var(--muted);font-size:13px;opacity:.7;font-variant-numeric:tabular-nums}
+  .top .tag:empty{display:none}
   #name{width:min(360px,88vw);padding:16px 20px;border-radius:16px;text-align:center;font-family:var(--display);font-weight:700;
     font-size:24px;color:var(--bg);background:#fff;border:3px solid var(--cat);outline:none}
   #name:focus{border-color:var(--gold)}
@@ -169,13 +173,14 @@
       <input id="name" type="text" maxlength="16" autocomplete="off" autocapitalize="words" spellcheck="false"
              placeholder="Pick a screen name" aria-label="Pick a screen name">
       <button class="btn" id="joinBtn" disabled>Connecting…</button>
-      <div class="sub" id="joinHint">A screen name is all we need. It shows on the big screen's leaderboard.</div>
+      <div class="sub" id="joinHint"></div>   <!-- empty unless there's news: "A new game night has started…", "Can't reach the game…" -->
     </section>
 
     <!-- Play (everything between joining and the end of the night) -->
     <section class="view" id="play">
       <header class="top">
         <div class="me" id="who">—</div>
+        <div class="tag" id="tag" title="Your player tag: only needed if two players look alike"></div>
         <div class="chip" id="pts">0 pts</div>
         <div class="chip place gone" id="place"></div>
       </header>
