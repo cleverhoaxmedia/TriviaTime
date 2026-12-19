@@ -54,6 +54,7 @@ let uid = null, me = null, joined = false, game = null, sending = false;
 let unsubMe = null, endHold = false;   // endHold: our player was wiped while the final screen was up — keep showing it
 let myChoice = null, lastQ = null, sawOpen = false, scored = new Set();
 let lastScore = null;
+let removed = false;                   // the host removed this player (2026-12-19): no rejoining until the next night
 
 const SIT_OUT = ["You'll get the next one!", "Take a breather!", "Just vibing this round 😎", "Recharging… ⚡", "No worries, next one!"];
 const rand = a => a[Math.floor(Math.random() * a.length)];
@@ -104,7 +105,7 @@ addEventListener("offline", () => setOffline(true)); addEventListener("online", 
 
 // ===== join =====
 nameEl.value = store.getItem("te.name") || "";
-const canJoin = () => { joinBtn.disabled = !uid || !nameEl.value.trim(); };
+const canJoin = () => { joinBtn.disabled = removed || !uid || !nameEl.value.trim(); };
 nameEl.addEventListener("input", canJoin);
 nameEl.addEventListener("keydown", e => { if (e.key === "Enter" && !joinBtn.disabled) joinBtn.click(); });
 joinBtn.addEventListener("click", async () => {
@@ -140,9 +141,19 @@ function watchMe() {
   if (unsubMe) unsubMe();
   unsubMe = onSnapshot(playerRef(uid), snap => {
     if (!snap.exists()) {
+      if (removed) { removed = false; joinHint.textContent = ""; canJoin(); return; }   // a new night wiped it: free to join again
       if (!joined) return;
       if (views.end.classList.contains("on")) { joined = false; endHold = true; if (unsubMe) { unsubMe(); unsubMe = null; } return; }   // keep the final screen up
       leaveGame("A new game night has started. Join again!");
+      return;
+    }
+    if (snap.data().removed) {                                   // removed by the host
+      if (!removed) {
+        removed = true; joined = false; me = null; lastScore = null;
+        setTally({ round: 0, right: {} }); store.removeItem("te.vote");
+        joinBtn.textContent = "Join"; joinHint.textContent = "You've been removed from tonight's game.";
+        canJoin(); setCat(null); show("join");
+      }
       return;
     }
     me = snap.data();
