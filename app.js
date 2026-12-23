@@ -9,6 +9,7 @@
 //   question         → "Eyes up!" (read it on the big screen)      answers  → A–D in the big screen's order; tap to lock
 //   reveal           → ✓ / ✗ (+1)                                   results  → Smartest In The Room (top 5 + you)
 //   end              → top 3 + you, "Thanks for playing!", survey button      (stays up until the next night)
+//   hub + ballot     → Audience Genre Vote (2026-12-23): 2 × 4 genre buttons; "Votes are in!" once the host closes it
 //
 // No sign-in (2026-12-17): Firebase caps new anonymous sign-ins at 100 an hour per Wi-Fi network, too few for a big
 // bar night. Each phone instead makes a long random key the first time (kept in the browser) and uses it as its
@@ -48,7 +49,7 @@ const $ = id => document.getElementById(id);
 const views = { join: $("join"), play: $("play"), end: $("end") };
 const nameEl = $("name"), joinBtn = $("joinBtn"), joinHint = $("joinHint");
 const answersEl = $("answers"), buttons = [...answersEl.querySelectorAll(".ans")];
-const statusEl = $("status"), msgEl = $("msg");
+const statusEl = $("status"), msgEl = $("msg"), ballotEl = $("ballot");
 
 let uid = null, me = null, joined = false, game = null, sending = false;
 let unsubMe = null, endHold = false;   // endHold: our player was wiped while the final screen was up — keep showing it
@@ -93,7 +94,7 @@ const boardRow = (r, mine, noRank) => `<div class="row${r.place === 1 ? " p1" : 
 function message(icon, title, line, catTitle, logo) {
   rBoard.classList.add("gone");
   $("mLogo").classList.toggle("gone", !logo); msgEl.classList.toggle("hold", logo === "hold");
-  answersEl.classList.add("gone"); statusEl.classList.add("gone"); msgEl.classList.remove("gone");
+  answersEl.classList.add("gone"); ballotEl.classList.add("gone"); statusEl.classList.add("gone"); msgEl.classList.remove("gone");
   $("mIcon").textContent = icon; $("mIcon").classList.toggle("gone", !icon);
   $("mTitle").innerHTML = title; $("mTitle").classList.toggle("cat", !!catTitle);
   $("mLine").innerHTML = line || "";
@@ -216,7 +217,8 @@ function render() {
 
   switch (game.phase) {
     case "lobby":    return message("", `You're in, ${esc(label(me))}!`, `Hang tight! The game starts soon.<div class="dots"><i></i><i></i><i></i></div>`, false, "hold");   // Holding Screen
-    case "hub":      return message("🎲", "Picking a genre…", game.round ? `You've got <b>${ptsText(me?.score)}</b> so far.` : "The first round is about to be picked.");
+    case "hub":      if (game.ballot && game.ballot.genres) return renderBallot();
+                     return message("🎲", "Picking a genre…", game.round ? `You've got <b>${ptsText(me?.score)}</b> so far.` : "The first round is about to be picked.");
     case "upcoming": return message("", esc(game.genre || "Next round"), `Round ${game.round} · get ready!`, true);
     case "question":
       if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
@@ -235,7 +237,40 @@ function render() {
   }
 }
 
+// ===== Audience Genre Vote (2026-12-23) =====
+// One vote per phone, kept in the browser by ballot number so a reload still shows your pick; tap another to change it.
+let ballotPick = null, ballotShown = 0, ballotSending = false;
+function renderBallot() {
+  const b = game.ballot, n = b.n;
+  msgEl.classList.add("gone"); rBoard.classList.add("gone"); answersEl.classList.add("gone");
+  statusEl.classList.remove("gone"); ballotEl.classList.remove("gone");
+  if (ballotShown !== n) {
+    ballotShown = n;
+    try { const v = JSON.parse(store.getItem("te.ballot") || "null"); ballotPick = v && v.n === n ? v.choice : null; } catch { ballotPick = null; }
+    ballotEl.innerHTML = b.genres.map((g, i) => `<button class="gv" data-i="${i}" style="--g:${esc(g.color || "#6c7bff")}">${esc(g.name)}</button>`).join("");
+    ballotEl.querySelectorAll(".gv").forEach(el => el.addEventListener("click", () => voteGenre(Number(el.dataset.i))));
+  }
+  ballotEl.classList.toggle("closed", !b.open);
+  ballotEl.querySelectorAll(".gv").forEach((el, i) => { el.disabled = !b.open; el.classList.toggle("picked", i === ballotPick); });
+  if (b.open) setStatus(ballotPick === null ? "🗳 Vote for the next genre!" : "Voted! Tap another to change");
+  else setStatus("Votes are in! 🗳 Watch the big screen", "wait");
+}
+async function voteGenre(i) {
+  const b = game?.ballot;
+  if (ballotSending || !b || !b.open || !joined) return;
+  const prev = ballotPick; ballotPick = i; ballotSending = true;
+  renderBallot();                                              // the tap must feel instant
+  try {
+    await setDoc(doc(db, "games", GAME_ID, "ballots", String(b.n), "votes", uid), { choice: i, at: serverTimestamp() });
+    store.setItem("te.ballot", JSON.stringify({ n: b.n, choice: i }));
+  } catch (err) {
+    ballotPick = prev; if (game?.ballot) renderBallot();
+    toast(game?.ballot?.open ? "That didn't send. Tap again!" : "Too late, voting's closed!");
+  } finally { ballotSending = false; }
+}
+
 function renderAnswers() {
+  ballotEl.classList.add("gone");
   if (game.qIndex !== lastQ) resetQuestion(game.qIndex);
   if (game.accepting) sawOpen = true;
   msgEl.classList.add("gone"); rBoard.classList.add("gone"); statusEl.classList.remove("gone");
