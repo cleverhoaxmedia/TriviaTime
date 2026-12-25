@@ -267,7 +267,7 @@ const BURST_BACK = burst(70, 90, 52, 42, 14), BURST_FRONT = burst(70, 90, 47, 37
 function medal(b, i) {
   const k = b.k || KEY_BY_NAME[b.n] || "", info = BADGE_INFO[k] || { c: "#d81e4a", t: "", q: "" };
   const name = esc(String(b.n || "").toUpperCase()), fs = name.length > 12 ? 15 : name.length > 9 ? 17 : 19;
-  return `<button class="medal" type="button" data-i="${i}" style="--d:${i * 120}ms" aria-label="${esc(b.n)}, plus ${b.p}">
+  return `<button class="bmedal" type="button" data-i="${i}" style="--d:${i * 120}ms" aria-label="${esc(b.n)}, plus ${b.p}">
     <svg viewBox="0 0 140 150" aria-hidden="true">
       <defs><path id="arc${i}" d="M 16 84 A 54 54 0 0 1 124 84"/></defs>
       <polygon points="${BURST_BACK}" fill="${info.c}" opacity=".45" transform="rotate(8 70 90)"/>
@@ -288,25 +288,27 @@ function paintBadges() {
     else if (game.phase === "results") list = [...(lb && lb.q === game.qIndex ? lb.list || [] : []), ...(rb && rb.round === game.round ? rb.list || [] : [])];
   }
   const html = list.map(medal).join("");
+  document.body.classList.toggle("has-badges", !!html && game?.phase === "results");
   if (badgesEl.dataset.html === html) return;
   badgesEl.dataset.html = html; badgeList = list;
-  badgesEl.innerHTML = html ? `<div class="bh">🏆 Badges</div><div class="medals">${html}</div><div class="bubble gone" id="bubble"></div>` : "";
+  badgesEl.innerHTML = html ? `<div class="bh">🏆 Badges</div><div class="medals">${html}<div class="bubble gone" id="bubble"></div></div>` : "";
   badgesEl.classList.toggle("gone", !html);
+  document.body.classList.toggle("has-badges", !!html && game?.phase === "results");   // results + badges: no logo, room for the board
 }
 // Tap a medallion → its bubble (tap it again, or anywhere else, to close)
 badgesEl.addEventListener("click", e => {
-  const m = e.target.closest(".medal"), bub = $("bubble"); if (!bub) return;
-  if (!m || bub.dataset.i === m.dataset.i) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".medal").forEach(x => x.classList.remove("on")); return; }
+  const m = e.target.closest(".bmedal"), bub = $("bubble"); if (!bub) return;
+  if (!m || bub.dataset.i === m.dataset.i) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".bmedal").forEach(x => x.classList.remove("on")); return; }
   const b = badgeList[+m.dataset.i] || {}, info = BADGE_INFO[b.k || KEY_BY_NAME[b.n]] || {};
   const fact = (info.t || "").replace("[X]", b.x || 3);
   bub.innerHTML = `<div class="bt">${esc(b.e)} ${esc(b.n)} <span>+${b.p}</span></div>` + (fact ? `<div class="bf">${esc(fact)}</div>` : "") + (info.q ? `<div class="bq">${esc(info.q)}</div>` : "");
   bub.style.setProperty("--c", info.c || "#d81e4a");
   bub.dataset.i = m.dataset.i; bub.classList.remove("gone");
-  const br = badgesEl.getBoundingClientRect(), mr = m.getBoundingClientRect();
+  const br = bub.parentElement.getBoundingClientRect(), mr = m.getBoundingClientRect();   // the bubble floats above the row
   bub.style.setProperty("--ax", (mr.left + mr.width / 2 - br.left) + "px");   // the arrow points at the tapped badge
-  badgesEl.querySelectorAll(".medal").forEach(x => x.classList.toggle("on", x === m));
+  badgesEl.querySelectorAll(".bmedal").forEach(x => x.classList.toggle("on", x === m));
 });
-document.addEventListener("click", e => { if (!badgesEl.contains(e.target)) { const bub = $("bubble"); if (bub && !bub.classList.contains("gone")) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".medal").forEach(x => x.classList.remove("on")); } } });
+document.addEventListener("click", e => { if (!badgesEl.contains(e.target)) { const bub = $("bubble"); if (bub && !bub.classList.contains("gone")) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".bmedal").forEach(x => x.classList.remove("on")); } } });
 
 // ===== render =====
 const ROUND_PHASES = new Set(["upcoming", "question", "answers", "reveal", "results"]);
