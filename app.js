@@ -168,6 +168,8 @@ function watchMe() {
     if (me.place) pl.textContent = ord(me.place);        // no "T-": a tie is more fun as a surprise (host)
     if (views.end.classList.contains("on")) renderEnd();
     else if (game?.phase === "results" || game?.phase === "lobby") render();   // Smartest In The Room marks you · the Holding Screen has your name
+    else if (game?.phase === "answers" || game?.phase === "reveal") render();   // badges land a moment after the reveal
+    else paintBadges();
   }, err => console.warn(err));
 }
 
@@ -194,9 +196,76 @@ function resetQuestion(q) {
   paintChoice();
 }
 
+// ===== Badges (Point System, 2026-12-25) =====
+// The display writes what each player just earned: lastBadges = { q, list } after every question, roundBadges =
+// { round, list } at the round results; list = [{ e: emoji, n: name, p: points }]. The reveal only adds their emojis
+// to "Correct!" (a box there would push the answers off small screens); the full box is on the next "Eyes up!" and
+// on the round results. The phone needs no badge table of its own.
+const badgesEl = $("badges");
+// Medallions (2026-12-25, host's mock-up): a starburst in the badge's colour, the big emoji, the name arched over the
+// top and a points pill. Tap one → a bubble with what it means (host's words). [X] = how many in a row (🔥).
+const BADGE_INFO = {
+  quick:  { c: "#ff8a1f", t: "Answer in First 5 Seconds.", q: "Nice Reflexes!" },
+  sniper: { c: "#2f9bf0", t: "Answer in Last 5 Seconds.", q: "Slow & Steady." },
+  told:   { c: "#e8b10c", t: "Smarter than Half the Room.", q: "You're gonna go far, kid." },
+  streak: { c: "#f0461d", t: "[X] Right in a Row.", q: "You're on fire!" },
+  stand:  { c: "#8a5cf6", t: "3 Wrong in a Row.", q: "Down, but not out." },
+  bounty: { c: "#d81e4a", t: "Knocked someone out of the Top 3.", q: "Let's do this Texas Style!" },
+  down:   { c: "#ef5fa7", t: "Fell out of the Top 3.", q: "You're just gonna take that?!" },
+  hero:   { c: "#27b864", t: "", q: "I took a calculated risk, but man, I'm bad at math…" },   // 💸 Hero to Zero (waits on Wagers)
+};
+const KEY_BY_NAME = { "Quickshot": "quick", "Sniper": "sniper", "Told You So": "told", "Streak": "streak", "Last Stand": "stand",
+  "Bounty Hunter": "bounty", "Down, Not Out": "down", "Hero to Zero": "hero" };   // older records had no k
+const burst = (cx, cy, R, r, n) => Array.from({ length: n * 2 }, (_, i) => { const a = i / (n * 2) * Math.PI * 2 - Math.PI / 2, d = i % 2 ? r : R;
+  return (cx + d * Math.cos(a)).toFixed(1) + "," + (cy + d * Math.sin(a)).toFixed(1); }).join(" ");
+const BURST_BACK = burst(70, 90, 52, 42, 14), BURST_FRONT = burst(70, 90, 47, 37, 12);
+function medal(b, i) {
+  const k = b.k || KEY_BY_NAME[b.n] || "", info = BADGE_INFO[k] || { c: "#d81e4a", t: "", q: "" };
+  const name = esc(String(b.n || "").toUpperCase()), fs = name.length > 12 ? 15 : name.length > 9 ? 17 : 19;
+  return `<button class="medal" type="button" data-i="${i}" style="--d:${i * 120}ms" aria-label="${esc(b.n)}, plus ${b.p}">
+    <svg viewBox="0 0 140 150" aria-hidden="true">
+      <defs><path id="arc${i}" d="M 16 84 A 54 54 0 0 1 124 84"/></defs>
+      <polygon points="${BURST_BACK}" fill="${info.c}" opacity=".45" transform="rotate(8 70 90)"/>
+      <polygon points="${BURST_FRONT}" fill="${info.c}"/>
+      <text class="mname" font-size="${fs}"><textPath href="#arc${i}" startOffset="50%" text-anchor="middle">${name}</textPath></text>
+      <text x="70" y="109" text-anchor="middle" font-size="54">${esc(b.e)}</text>
+      <rect x="34" y="122" width="72" height="27" rx="13.5" fill="#f06a9b"/>
+      <text class="mpts" x="70" y="141.5" text-anchor="middle">+${b.p}</text>
+    </svg></button>`;
+}
+let badgeList = [];
+function paintBadges() {
+  let list = [];
+  if (joined && me && game) {
+    const lb = me.lastBadges, rb = me.roundBadges;
+    if (game.phase === "question" && lb && lb.q === game.qIndex - 1) list = lb.list || [];
+    else if (game.phase === "results" && rb && rb.round === game.round) list = rb.list || [];
+  }
+  const html = list.map(medal).join("");
+  if (badgesEl.dataset.html === html) return;
+  badgesEl.dataset.html = html; badgeList = list;
+  badgesEl.innerHTML = html ? `<div class="bh">🏆 Badges</div><div class="medals">${html}</div><div class="bubble gone" id="bubble"></div>` : "";
+  badgesEl.classList.toggle("gone", !html);
+}
+// Tap a medallion → its bubble (tap it again, or anywhere else, to close)
+badgesEl.addEventListener("click", e => {
+  const m = e.target.closest(".medal"), bub = $("bubble"); if (!bub) return;
+  if (!m || bub.dataset.i === m.dataset.i) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".medal").forEach(x => x.classList.remove("on")); return; }
+  const b = badgeList[+m.dataset.i] || {}, info = BADGE_INFO[b.k || KEY_BY_NAME[b.n]] || {};
+  const fact = (info.t || "").replace("[X]", b.x || 3);
+  bub.innerHTML = `<div class="bt">${esc(b.e)} ${esc(b.n)} <span>+${b.p}</span></div>` + (fact ? `<div class="bf">${esc(fact)}</div>` : "") + (info.q ? `<div class="bq">${esc(info.q)}</div>` : "");
+  bub.style.setProperty("--c", info.c || "#d81e4a");
+  bub.dataset.i = m.dataset.i; bub.classList.remove("gone");
+  const br = badgesEl.getBoundingClientRect(), mr = m.getBoundingClientRect();
+  bub.style.setProperty("--ax", (mr.left + mr.width / 2 - br.left) + "px");   // the arrow points at the tapped badge
+  badgesEl.querySelectorAll(".medal").forEach(x => x.classList.toggle("on", x === m));
+});
+document.addEventListener("click", e => { if (!badgesEl.contains(e.target)) { const bub = $("bubble"); if (bub && !bub.classList.contains("gone")) { bub.classList.add("gone"); bub.dataset.i = ""; badgesEl.querySelectorAll(".medal").forEach(x => x.classList.remove("on")); } } });
+
 // ===== render =====
 const ROUND_PHASES = new Set(["upcoming", "question", "answers", "reveal", "results"]);
-function render() {
+function render() { renderView(); paintBadges(); }
+function renderView() {
   if (!joined) {
     if (endHold && game && (game.phase === "end" || game.phase === "closed")) return;            // still the same night's end
     if (endHold) { endHold = false; leaveGame("A new game night has started. Join again!"); return; }
@@ -293,8 +362,13 @@ function renderAnswers() {
       if (t.round === game.round) { t.right[game.qIndex] = right; setTally(t); }
     }
     if (myChoice === null) setStatus(sitOutMsg, "wait");
-    else if (right) setStatus(game.trick ? "Trick question, everyone's right! +1 🎉" : "Correct! +1 🎉", "good");
-    else { const b = buttons[myChoice]; b.classList.add("wrong"); b.querySelector(".verdict").textContent = "✗"; setStatus("Not this time!", "bad"); }
+    else if (right) {
+      const lb = me && me.lastBadges, got = lb && lb.q === game.qIndex ? (lb.list || []).map(b => b.e).join("") : "";
+      setStatus((game.trick ? "Trick question, everyone's right! +100 🎉" : "Correct! +100 🎉") + (got ? " " + got : ""), "good");
+    }
+    else { const b = buttons[myChoice]; b.classList.add("wrong"); b.querySelector(".verdict").textContent = "✗";
+      const lb = me && me.lastBadges, got = lb && lb.q === game.qIndex ? (lb.list || []).map(x => x.e).join("") : "";   // 👊 Last Stand
+      setStatus("Not this time!" + (got ? " " + got : ""), "bad"); }
   } else if (open) {
     setStatus(myChoice === null ? "Tap your answer!" : "Locked in! Tap another to change");
   } else {
