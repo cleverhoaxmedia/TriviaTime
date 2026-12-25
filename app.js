@@ -174,23 +174,68 @@ function watchMe() {
 }
 
 // ===== voting =====
-buttons.forEach(b => b.addEventListener("click", () => vote(Number(b.dataset.choice))));
-async function vote(choice) {
+// Wagers (2026-12-25, host): a tap answers; HOLD an answer to bet on it — 1.5 s = half your points, 3 s = all in. A gold
+// fill sweeps across the button while you hold (with a buzz at each step on phones that can). Any plain tap afterwards
+// (another answer or the same one) answers with no bet. With 0 points there's nothing to bet: holding just answers.
+const HOLD_HALF = 1500, HOLD_ALL = 3000;
+let myWager = 0, hold = null;
+const canBet = () => (me?.score || 0) > 0;
+const betOf = w => Math.floor((me?.score || 0) * w);
+const WTAG = w => w === 1 ? "💰 ALL IN" : w === 0.5 ? "💰 HALF" : "";
+buttons.forEach(b => {
+  b.addEventListener("contextmenu", e => e.preventDefault());              // no long-press menu
+  b.addEventListener("pointerdown", e => {
+    if (sending || !game || !game.accepting || game.correct) return;
+    if (hold) finishHold(false);
+    hold = { b, choice: Number(b.dataset.choice), t0: performance.now(), level: 0, raf: 0, timers: [] };
+    b.classList.add("holding");
+    if (!canBet()) return;                                       // nothing to bet: it's a plain tap on release
+    const step = lvl => () => { if (hold && hold.b === b) { hold.level = lvl; b.querySelector(".wtag").textContent = WTAG(lvl); navigator.vibrate?.(lvl === 1 ? [40, 60, 40] : 40); } };
+    hold.timers.push(setTimeout(step(0.5), HOLD_HALF), setTimeout(step(1), HOLD_ALL));
+    const tick = () => {                                         // the gold fill (looks only; the timers + release decide the bet)
+      if (!hold || hold.b !== b) return;
+      const t = performance.now() - hold.t0;
+      b.style.setProperty("--hold", Math.min(1, t / HOLD_ALL));
+      if (t < HOLD_ALL + 50) hold.raf = requestAnimationFrame(tick);
+    };
+    hold.raf = requestAnimationFrame(tick);
+  });
+  const up = () => { if (hold && hold.b === b) finishHold(true); };
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointercancel", () => { if (hold && hold.b === b) finishHold(hold.level > 0); });   // a scroll mid-hold: keep a bet that was reached
+  b.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); vote(Number(b.dataset.choice), 0); } });
+});
+function finishHold(send) {
+  const h = hold; hold = null; if (!h) return;
+  cancelAnimationFrame(h.raf); h.timers.forEach(clearTimeout);
+  const t = performance.now() - h.t0;                            // the release decides, even if a timer ran late
+  if (canBet()) h.level = Math.max(h.level, t >= HOLD_ALL ? 1 : t >= HOLD_HALF ? 0.5 : 0); h.b.classList.remove("holding"); h.b.style.removeProperty("--hold");
+  if (send) vote(h.choice, h.level); else paintChoice();
+}
+async function vote(choice, wager = 0) {
   if (sending || !game || !game.accepting || game.correct) return;
-  const prev = myChoice; myChoice = choice; sending = true;
+  if (!canBet()) wager = 0;
+  const prev = myChoice, prevW = myWager; myChoice = choice; myWager = wager; sending = true;
   paintChoice(); render();                                     // the tap must feel instant
   try {
-    await setDoc(doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid), { choice, name: me ? label(me) : nameEl.value.trim(), at: serverTimestamp() });
-    store.setItem("te.vote", JSON.stringify({ q: game.qIndex, choice }));
+    const v = { choice, name: me ? label(me) : nameEl.value.trim(), at: serverTimestamp() };
+    if (wager) v.wager = wager;                                // only bets carry the field (plain answers work under the old rules too)
+    await setDoc(doc(db, "games", GAME_ID, "rounds", String(game.qIndex), "votes", uid), v);
+    store.setItem("te.vote", JSON.stringify({ q: game.qIndex, choice, wager }));
   } catch (err) {
-    myChoice = prev; paintChoice(); render();
+    myChoice = prev; myWager = prevW; paintChoice(); render();
     toast(game?.accepting ? "That didn't send. Tap again!" : "Too late, answers are closed!");
   } finally { sending = false; }
 }
-function paintChoice() { buttons.forEach((b, i) => b.classList.toggle("picked", i === myChoice)); }
+function paintChoice() {
+  buttons.forEach((b, i) => {
+    b.classList.toggle("picked", i === myChoice); b.classList.toggle("wagered", i === myChoice && myWager > 0);
+    if (!b.classList.contains("holding")) b.querySelector(".wtag").textContent = i === myChoice ? WTAG(myWager) : "";
+  });
+}
 function resetQuestion(q) {
   lastQ = q; sawOpen = false; sitOutMsg = rand(SIT_OUT);
-  try { const v = JSON.parse(store.getItem("te.vote") || "null"); myChoice = v && v.q === q ? v.choice : null; } catch { myChoice = null; }
+  try { const v = JSON.parse(store.getItem("te.vote") || "null"); myChoice = v && v.q === q ? v.choice : null; myWager = v && v.q === q ? v.wager || 0 : 0; } catch { myChoice = null; myWager = 0; }
   answersEl.classList.remove("locked", "show");
   buttons.forEach(b => { b.classList.remove("picked", "right", "wrong"); b.querySelector(".verdict").textContent = ""; });
   paintChoice();
@@ -238,8 +283,9 @@ function paintBadges() {
   let list = [];
   if (joined && me && game) {
     const lb = me.lastBadges, rb = me.roundBadges;
-    if (game.phase === "question" && lb && lb.q === game.qIndex - 1) list = lb.list || [];
-    else if (game.phase === "results" && rb && rb.round === game.round) list = rb.list || [];
+    // Last question of a round → its badges show on the round results instead (host, 2026-12-25), with the round badges
+    if (game.phase === "question" && game.qNum > 1 && lb && lb.q === game.qIndex - 1) list = lb.list || [];
+    else if (game.phase === "results") list = [...(lb && lb.q === game.qIndex ? lb.list || [] : []), ...(rb && rb.round === game.round ? rb.list || [] : [])];
   }
   const html = list.map(medal).join("");
   if (badgesEl.dataset.html === html) return;
@@ -363,14 +409,16 @@ function renderAnswers() {
     }
     if (myChoice === null) setStatus(sitOutMsg, "wait");
     else if (right) {
-      const lb = me && me.lastBadges, got = lb && lb.q === game.qIndex ? (lb.list || []).map(b => b.e).join("") : "";
-      setStatus((game.trick ? "Trick question, everyone's right! +100 🎉" : "Correct! +100 🎉") + (got ? " " + got : ""), "good");
+      const lb = me && me.lastBadges, mine = lb && lb.q === game.qIndex, got = mine ? (lb.list || []).map(b => b.e).join("") : "";
+      const w = mine && lb.net > 0 ? ` · 💰 +${lb.net}` : "";
+      setStatus((game.trick ? "Trick question, everyone's right! +100 🎉" : "Correct! +100 🎉") + w + (got ? " " + got : ""), "good");
     }
     else { const b = buttons[myChoice]; b.classList.add("wrong"); b.querySelector(".verdict").textContent = "✗";
-      const lb = me && me.lastBadges, got = lb && lb.q === game.qIndex ? (lb.list || []).map(x => x.e).join("") : "";   // 👊 Last Stand
-      setStatus("Not this time!" + (got ? " " + got : ""), "bad"); }
+      const lb = me && me.lastBadges, mine = lb && lb.q === game.qIndex, got = mine ? (lb.list || []).map(x => x.e).join("") : "";   // 👊 Last Stand, 💸
+      setStatus("Not this time!" + (mine && lb.net < 0 ? ` · 💰 −${-lb.net}` : "") + (got ? " " + got : ""), "bad"); }
   } else if (open) {
-    setStatus(myChoice === null ? "Tap your answer!" : "Locked in! Tap another to change");
+    setStatus(myChoice === null ? (canBet() ? "Tap your answer! Hold to wager 💰" : "Tap your answer!")
+      : myWager ? `💰 ${betOf(myWager)} wagered! Tap to cancel` : "Locked in! Tap another to change");
   } else {
     setStatus(myChoice === null ? (sawOpen ? "Time's up!" : "Get ready…") : "Locked in! Drumroll… 🥁", "wait");
   }
